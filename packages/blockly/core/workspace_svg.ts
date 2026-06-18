@@ -727,13 +727,29 @@ export class WorkspaceSvg
       // Flyouts have their aria attributes set when the flyout is shown.
       return;
     }
-    aria.setRole(this.svgGroup_, aria.Role.REGION);
-    if (this.isMutator) {
-      aria.setState(
-        this.svgGroup_,
-        aria.State.LABEL,
-        Msg['WORKSPACE_LABEL_MUTATOR_WORKSPACE'],
+    // The focus ring is the workspace's region landmark, not svgGroup_. DOM
+    // focus is routed to the ring (a <rect>) via data-focus-proxy on svgGroup_,
+    // which remains the focusable element for tree traversal. VoiceOver does
+    // not announce focus landing on the svgGroup_ <g>, but does announce a
+    // labelled <rect> region.
+    //
+    // The ring is deliberately a standalone region that does NOT contain the
+    // blocks (it's their DOM sibling, and has no aria-owns). VoiceOver
+    // announces a region when focus enters its contents and stays silent
+    // moving from those contents back up to the container, so owning the blocks
+    // would re-announce the label when arrowing onto a block and suppress it
+    // when pressing 'W' from a block. Keeping the region empty makes every 'W'
+    // a region entry (always announced) and block focus a non-region move
+    // (workspace label not repeated).
+    if (this.workspaceFocusRing) {
+      aria.setRole(this.workspaceFocusRing, aria.Role.REGION);
+      this.svgGroup_.setAttribute(
+        'data-focus-proxy',
+        this.workspaceFocusRing.id,
       );
+    }
+    if (this.isMutator) {
+      this.setWorkspaceAriaLabel(Msg['WORKSPACE_LABEL_MUTATOR_WORKSPACE']);
     } else {
       // Main workspaces get labelled with how many stacks of blocks they contain
       // This will be updated on focus, but set it here in case there are blocks in the initial state of the workspace
@@ -745,30 +761,21 @@ export class WorkspaceSvg
    * Updates the label on the workspace to reflect the number of top-level stacks in the workspace.
    */
   private updateAriaLabel() {
-    if (userAgent.APPLE) {
-      // VoiceOver is reading this label inappropriately, so don't show the
-      // stack count because it might be inaccurate.
-      // https://github.com/RaspberryPiFoundation/blockly/issues/9885
-      aria.setState(
-        this.svgGroup_,
-        aria.State.LABEL,
-        Msg['WORKSPACE_LABEL_PLAIN'],
-      );
-      return;
-    }
     const numStacks = this.getTopBlocks(false).length;
-    if (numStacks == 1) {
-      aria.setState(
-        this.svgGroup_,
-        aria.State.LABEL,
-        Msg['WORKSPACE_LABEL_1_STACK'],
-      );
-    } else {
-      aria.setState(
-        this.svgGroup_,
-        aria.State.LABEL,
-        Msg['WORKSPACE_LABEL_MANY_STACKS'].replace('%1', String(numStacks)),
-      );
+    const label =
+      numStacks === 1
+        ? Msg['WORKSPACE_LABEL_1_STACK']
+        : Msg['WORKSPACE_LABEL_MANY_STACKS'].replace('%1', String(numStacks));
+    this.setWorkspaceAriaLabel(label);
+  }
+
+  /**
+   * Sets the workspace's region label on the focus ring (the element carrying
+   * the region role; see setInitialAriaContext).
+   */
+  private setWorkspaceAriaLabel(label: string) {
+    if (this.workspaceFocusRing) {
+      aria.setState(this.workspaceFocusRing, aria.State.LABEL, label);
     }
   }
 
@@ -829,8 +836,13 @@ export class WorkspaceSvg
     this.workspaceFocusRing = dom.createSvgElement(
       Svg.RECT,
       {
-        fill: 'none',
-        class: 'blocklyWorkspaceFocusRing',
+        'fill': 'none',
+        'class': 'blocklyWorkspaceFocusRing',
+        // The focus ring doubles as the workspace's focusable region landmark
+        // (see setInitialAriaContext), so it needs an id to be referenced and a
+        // tabindex to receive programmatic focus.
+        'id': this.id + '_workspaceFocusRing',
+        'tabindex': '-1',
       },
       this.svgGroup_,
     );
@@ -2975,7 +2987,16 @@ export class WorkspaceSvg
   onTreeFocus(
     _node: IFocusableNode,
     _previousTree: IFocusableTree | null,
-  ): void {}
+  ): void {
+    // Screen readers read the region label when any of the workspace's contents
+    // are focused, so refresh it here to keep the stack count from going stale.
+    // onNodeFocus only fires when the workspace node itself is focused, whereas
+    // this fires whenever focus enters the tree (including directly onto a
+    // child block), which is when a stale count would otherwise be announced.
+    if (!this.isFlyout && !this.isMutator) {
+      this.updateAriaLabel();
+    }
+  }
 
   /** See IFocusableTree.onTreeBlur. */
   onTreeBlur(nextTree: IFocusableTree | null): void {
